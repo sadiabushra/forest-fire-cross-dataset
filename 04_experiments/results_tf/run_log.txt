@@ -371,3 +371,7 @@
 2026-11-28 22:19  [8/9] within_R4_hybrid-densenet121-concat_finetuned_seed2_mixstyle: already done, skipped
 2026-11-28 22:19  [9/9] within_R4_hybrid-densenet121-concat_finetuned_seed2_mixstyle_syn: already done, skipped
 2026-11-28 22:19  Wrote hybrid_scores.csv (96 rows) and hybrid_seed_summary.csv
+2026-11-29 22:37  Piece 8: hybrid concat, transformer on R4, seeds 42
+2026-11-29 22:37  [1/2] within_R4_hybrid-densenet121-concat_finetuned_seed42: already done, skipped
+2026-11-29 22:37  [2/2] within_R4_hybrid-densenet121-transformer_finetuned_seed42: already done, skipped
+2026-11-29 22:37  Wrote hybrid_scores.csv (96 rows) and hybrid_seed_summary.csv

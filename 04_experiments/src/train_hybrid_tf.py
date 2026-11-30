@@ -18,10 +18,7 @@ Usage:
 import argparse
 import copy
 import csv
-import json
-import os
 import random
-import shutil
 import time
 from pathlib import Path
 
@@ -83,11 +80,6 @@ def read_options():
     parser.add_argument("--no-save", action="store_true", help="do not save best.weights.h5")
     parser.add_argument("--no-mixed-precision", action="store_true")
     parser.add_argument("--quick", action="store_true", help="CPU test: tiny run, 2 epochs")
-    parser.add_argument("--checkpoint-dir", default="",
-                        help="save a checkpoint after every epoch here and resume from it (e.g. on Google Drive)")
-    parser.add_argument("--weights-dir", default="", help="copy the best weights here at the end")
-    parser.add_argument("--stop-after-epoch", type=int, default=0,
-                        help="for testing the resume: stop after this epoch as if Colab disconnected")
     options = parser.parse_args()
 
     options.model = f"hybrid-{options.cnn}-{options.fusion}"
@@ -265,66 +257,6 @@ def add_synthetic(parts, test_sets, options, log):
     return len(chosen), removed
 
 
-class AppendLog(base.Log):
-    """Like train_tf's Log, but adds to log.txt instead of starting it again (needed when a run resumes)."""
-
-    def __init__(self, path):
-        self.file = open(path, "a", encoding="utf-8")
-
-
-def optimizer_variables(optimizer):
-    """All variables of the optimizer, including those of the inner optimizer under mixed precision."""
-    found, seen = [], set()
-    for opt in (optimizer, getattr(optimizer, "inner_optimizer", None)):
-        if opt is None:
-            continue
-        for v in opt.variables:
-            if id(v) not in seen:
-                seen.add(id(v))
-                found.append(v)
-    return found
-
-
-def save_arrays(path, arrays):
-    """Save a list of arrays; write to a temporary file first so a disconnect cannot leave half a file."""
-    temp = str(path) + ".tmp.npz"
-    np.savez(temp, *arrays)
-    os.replace(temp, path)
-
-
-def load_arrays(path):
-    data = np.load(path)
-    return [data[f"arr_{i}"] for i in range(len(data.files))]
-
-
-def save_checkpoint(folder, model, best_weights, state, best_changed):
-    """Save everything needed to continue after this epoch. state.json is written last."""
-    folder.mkdir(parents=True, exist_ok=True)
-    save_arrays(folder / "last_model.npz", model.get_weights())
-    save_arrays(folder / "last_optimizer.npz", [v.numpy() for v in optimizer_variables(model.optimizer)])
-    if best_changed:
-        save_arrays(folder / "best_model.npz", best_weights)
-    temp = folder / "state.json.tmp"
-    with open(temp, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=1)
-    os.replace(temp, folder / "state.json")
-
-
-def load_checkpoint(folder, model):
-    """Put the saved model and optimizer state back."""
-    with open(folder / "state.json", encoding="utf-8") as f:
-        state = json.load(f)
-    model.set_weights(load_arrays(folder / "last_model.npz"))
-    model.optimizer.build(model.trainable_variables)
-    saved = load_arrays(folder / "last_optimizer.npz")
-    variables = optimizer_variables(model.optimizer)
-    if len(saved) != len(variables):
-        raise RuntimeError(f"Checkpoint has {len(saved)} optimizer arrays, model needs {len(variables)}")
-    for variable, value in zip(variables, saved):
-        variable.assign(value)
-    return state, load_arrays(folder / "best_model.npz")
-
-
 def run_name(options):
     mode = "frozen" if options.freeze else "finetuned"
     name = f"within_{options.dataset}_{options.model}_{mode}_seed{options.seed}"
@@ -345,9 +277,7 @@ def main():
 
     out_folder = Path(options.out) / run_name(options)
     out_folder.mkdir(parents=True, exist_ok=True)
-    checkpoint = Path(options.checkpoint_dir) / run_name(options) if options.checkpoint_dir else None
-    resuming = checkpoint is not None and (checkpoint / "state.json").exists()
-    log = AppendLog(out_folder / "log.txt") if resuming else base.Log(out_folder / "log.txt")
+    log = base.Log(out_folder / "log.txt")
     log(f"Run {out_folder.name} on {device}, TensorFlow {tf.__version__}, Keras {keras.__version__}")
 
     parts, test_sets = base.choose_images(base.read_rows(options.data), options)
@@ -386,15 +316,8 @@ def main():
 
     best_score, best_weights, best_epoch = -1.0, None, 0
     history = []
-    done_epochs, minutes_before = 0, 0.0
-    if resuming:
-        state, best_weights = load_checkpoint(checkpoint, model)
-        done_epochs, best_epoch, best_score = state["epoch"], state["best_epoch"], state["best_score"]
-        history, minutes_before = state["history"], state["train_minutes"]
-        log(f"  resumed from the checkpoint after epoch {done_epochs} (best so far: epoch {best_epoch}, "
-            f"val macro-F1 {best_score:.4f})")
     train_start = time.time()
-    for epoch in range(done_epochs + 1, options.epochs + 1):
+    for epoch in range(1, options.epochs + 1):
         start = time.time()
         fit = model.fit(train_data, epochs=1, class_weight=weights, shuffle=False, verbose=0)
         train_loss = float(fit.history["loss"][0])
@@ -406,18 +329,10 @@ def main():
                         "minutes": round(minutes, 2)})
         log(f"  epoch {epoch}/{options.epochs}: loss {train_loss:.4f}, val acc {val['accuracy']:.4f}, "
             f"val macro-F1 {val['macro_f1']:.4f}, {minutes:.1f} min")
-        best_changed = val["macro_f1"] > best_score
-        if best_changed:
+        if val["macro_f1"] > best_score:
             best_score, best_epoch = val["macro_f1"], epoch
             best_weights = model.get_weights()
-        if checkpoint is not None:
-            state = {"epoch": epoch, "best_epoch": best_epoch, "best_score": best_score, "history": history,
-                     "train_minutes": minutes_before + (time.time() - train_start) / 60}
-            save_checkpoint(checkpoint, model, best_weights, state, best_changed)
-        if options.stop_after_epoch and epoch == options.stop_after_epoch:
-            log(f"  stopped after epoch {epoch} (--stop-after-epoch, to test the resume)")
-            return
-    train_minutes = minutes_before + (time.time() - train_start) / 60
+    train_minutes = (time.time() - train_start) / 60
 
     with open(out_folder / "history.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(history[0]))
@@ -461,13 +376,6 @@ def main():
             f"precision {s['precision']:.4f}, recall {s['recall']:.4f}")
     log(f"  speed: {results['ms_per_image_batch32']} ms/image in batches of {base.SPEED_BATCH}; "
         f"training {train_minutes:.1f} min")
-
-    if options.weights_dir and not options.no_save:
-        Path(options.weights_dir).mkdir(parents=True, exist_ok=True)
-        shutil.copy(out_folder / "best.weights.h5", Path(options.weights_dir) / f"{out_folder.name}.weights.h5")
-        log(f"  best weights copied to {options.weights_dir}")
-    if checkpoint is not None and checkpoint.exists():
-        shutil.rmtree(checkpoint)
     log(f"Results in {out_folder}")
 
 

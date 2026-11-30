@@ -43,8 +43,6 @@ def read_options():
     parser.add_argument("--synthetic", default="", help="folder with synthetic_images.csv (needed for +syn)")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--checkpoint-dir", default="", help="passed on to train_hybrid_tf.py")
-    parser.add_argument("--weights-dir", default="", help="passed on to train_hybrid_tf.py")
     return parser.parse_args()
 
 
@@ -89,10 +87,6 @@ def run_all(options, log):
             command += ["--synthetic", options.synthetic]
         if options.quick:
             command.append("--quick")
-        if options.checkpoint_dir:
-            command += ["--checkpoint-dir", options.checkpoint_dir]
-        if options.weights_dir:
-            command += ["--weights-dir", options.weights_dir]
         log(f"[{number}/{len(runs)}] {name}: started")
         start = time.time()
         result = subprocess.run(command)
